@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FOURIX</title>
+<link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@600;900&family=Exo+2:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#090912;--s:#151526;--v:#8B5CF6;--c:#22D3EE;--p1:#FF3D81;--p2:#FACC15;--t:#F8FAFC}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--bg);color:var(--t);font:16px 'Exo 2',system-ui,sans-serif;display:flex;justify-content:center;padding:16px}
+#app{width:100%;max-width:600px;text-align:center}
+h1,h2{font-family:Orbitron,sans-serif;margin:16px 0}
+h1{font-size:clamp(44px,14vw,80px);font-weight:900;text-shadow:0 0 8px var(--v),0 0 32px var(--v)}
+.tag{color:var(--c);letter-spacing:3px}
+button,input,select{font:inherit;color:var(--t);background:var(--s);border:1px solid var(--v);border-radius:12px;padding:12px 16px}
+button{cursor:pointer;transition:.2s}
+button:hover:enabled,button:focus-visible{box-shadow:0 0 16px var(--v);outline:2px solid var(--c)}
+button:disabled{opacity:.4}
+.col{display:flex;flex-direction:column;gap:12px;max-width:360px;margin:auto}
+.row{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:12px 0}
+.pl{flex:1;border:2px solid;border-radius:12px;padding:8px;opacity:.5}
+.pl.on{opacity:1;box-shadow:0 0 18px}
+.p1{color:var(--p1)}.p2{color:var(--p2)}
+.board,.prev{display:grid;grid-template-columns:repeat(7,1fr);gap:6px;padding:0 10px}
+.board{background:var(--s);border:2px solid var(--c);border-radius:18px;padding:10px;box-shadow:0 0 28px #22d3ee66;cursor:pointer;direction:ltr}
+.cell,.prev div{aspect-ratio:1;border-radius:50%}
+.cell{background:var(--bg);box-shadow:inset 0 0 0 1px #8b5cf688}
+.cell.hov{box-shadow:inset 0 0 0 2px var(--c)}
+.d{width:100%;height:100%;border-radius:50%;background:currentColor;box-shadow:0 0 14px currentColor}
+.drop{animation:drop .4s cubic-bezier(.5,0,.8,1)}
+@keyframes drop{from{transform:translateY(calc(var(--r)*-115% - 130%))}}
+.win{outline:4px solid #fff;animation:pulse .6s infinite alternate}
+@keyframes pulse{to{filter:brightness(1.6);transform:scale(1.08)}}
+.ov{position:fixed;inset:0;background:#090912dd;display:flex;align-items:center;justify-content:center;padding:16px;z-index:5}
+.ov>div{width:100%}
+#toast{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);background:var(--s);border:1px solid var(--c);border-radius:12px;padding:8px 16px;display:none;z-index:9}
+.noanim *{animation:none!important;transition:none!important}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style>
+<link rel="stylesheet" href="premium.css">
+</head>
+<body>
+<main id="app"></main>
+<div id="toast" role="status"></div>
+<script src="ai-core.js"></script>
+<script>
+const E=core(),$=s=>document.querySelector(s),app=$('#app');
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+const cfg=Object.assign({volume:60,sound:true,anim:true,swap:false,drop:0,keys:[['a','d','s'],['ArrowLeft','ArrowRight','ArrowDown']],names:['Player 1','Player 2'],level:'medium'},load('fx-cfg',{}));
+let hist=load('fx-hist',[]),G=null,worker=null,screen='',binding=null;
+const esc=s=>s.replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
+const apply=()=>{document.body.classList.toggle('noanim',!cfg.anim);save('fx-cfg',cfg)};
+let ac;
+function beep(...f){
+  if(!cfg.sound)return;
+  try{ac??=new AudioContext();ac.resume();
+    f.forEach((hz,i)=>{const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+i*.1;
+      o.type='triangle';o.frequency.value=hz;g.gain.setValueAtTime(cfg.volume/400+.001,t);g.gain.exponentialRampToValueAtTime(.001,t+.15);
+      o.connect(g).connect(ac.destination);o.start(t);o.stop(t+.16)})}catch{}
+}
+let tm;
+function toast(s){const e=$('#toast');e.textContent=s;e.style.display='block';clearTimeout(tm);tm=setTimeout(()=>e.style.display='none',2500)}
+function show(name,html){screen=name;app.innerHTML=html}
+const btn=(a,l,x='')=>`<button data-a="${a}" ${x}>${l}</button>`;
+function stop(){G=null;worker?.terminate();worker=null}
+function menu(){
+  stop();
+  show('menu',`<h1>FOURIX</h1><p class="tag">CONNECT. THINK. WIN.</p><div class="col">
+  ${btn('ai','🤖 Single player')}${btn('local','🎮 Local multiplayer')}${btn('online','🌐 Online multiplayer')}
+  ${btn('stats','📊 Statistics')}${btn('settings','⚙️ Settings')}</div>`);
+}
+function setup(mode){
+  show('setup',`<h2>${mode==='ai'?'Single player':'Local multiplayer'}</h2><div class="col">
+  <label class="p1">Player 1 (pink)<br><input id="n1" maxlength="14" value="${esc(cfg.names[0])}"></label>
+  ${mode==='ai'?`<label>Difficulty<br><select id="lv">${['easy','medium','hard','impossible'].map(l=>`<option ${l===cfg.level?'selected':''}>${l}</option>`).join('')}</select></label>`
+  :`<label class="p2">Player 2 (yellow)<br><input id="n2" maxlength="14" value="${esc(cfg.names[1])}"></label>`}
+  ${btn('start:'+mode,'Start match')}${btn('menu','Back')}</div>`);
+}
+function start(mode){
+  cfg.names[0]=$('#n1').value.trim()||'Player 1';
+  if(mode==='local')cfg.names[1]=$('#n2').value.trim()||'Player 2';else cfg.level=$('#lv').value;
+  apply();
+  G={mode,level:cfg.level,names:[cfg.names[0],mode==='ai'?'AI ('+cfg.level+')':cfg.names[1]],scores:[0,0],starter:1,sel:3};
+  round();
+}
+function makeWorker(){
+  worker?.terminate();worker=null;
+  try{worker=new Worker('ai-worker.js')}catch{}
+}
+function round(){
+  Object.assign(G,{b:Array(42).fill(0),turn:G.starter,over:false,paused:false,busy:false,line:[],last:-1,pending:null,t:Date.now()});
+  if(G.mode==='ai')makeWorker();
+  show('game',`<div class="row" id="hud"></div><p id="status" aria-live="polite"></p><div class="prev" id="prev"></div>
+  <div class="board" id="board">${Array.from({length:42},(_,i)=>`<div class="cell" data-c="${i%7}"></div>`).join('')}</div>
+  <div class="row">${btn('pause','Pause')}${btn('restart','Restart')}${btn('menu','Exit')}</div><div id="ov"></div>`);
+  draw();think();
+}
+const aiTurn=()=>G.mode==='ai'&&G.turn===2;
+function draw(){
+  if(screen!=='game')return;
+  $('#hud').innerHTML=[0,1].map(i=>`<div class="pl p${i+1} ${G.turn===i+1?'on':''}">${esc(G.names[i])}<br><b>${G.scores[i]}</b></div>`).join('');
+  $('#status').textContent=G.over?'Match over':aiTurn()?'AI is thinking…':G.names[G.turn-1]+'’s turn';
+  $('#prev').innerHTML=Array.from({length:7},(_,c)=>`<div class="p${G.turn}">${c===G.sel&&!G.over?'<div class="d"></div>':''}</div>`).join('');
+  [...$('#board').children].forEach((el,i)=>{
+    const v=G.b[i];
+    el.className='cell'+(i%7===G.sel?' hov':'');
+    const key=v+(G.line.includes(i)?'w':'');
+    if(el.dataset.k!==key){
+      el.dataset.k=key;
+      el.innerHTML=v?`<div class="d p${v} ${i===G.last&&!G.over?'drop':''} ${G.line.includes(i)?'win':''}" style="--r:${i/7|0}"></div>`:'';
+    }
+  });
+}
+function select(c){if(G&&!G.over&&!G.paused&&!aiTurn()){G.sel=(c+7)%7;draw()}}
+function play(c,fromAI){
+  if(!G||G.over||G.paused||G.busy||aiTurn()&&!fromAI)return;
+  const r=E.row(G.b,c);
+  if(r<0){toast('That column is full. Pick another one.');return}
+  const i=r*7+c,p=G.turn,game=G,b=G.b;
+  b[i]=p;G.last=i;G.sel=c;G.busy=true;
+  draw();beep(p===1?330:440);
+  setTimeout(()=>{
+    if(G!==game||G.b!==b)return;
+    G.busy=false;
+    const w=E.win(b,p);
+    if(w){G.line=w;finish(p)}else if(b.every(Boolean))finish(0);else{G.turn=3-p;draw();think()}
+  },cfg.anim?420:50);
+}
+function think(){
+  if(!G||!aiTurn()||G.over)return;
+  const game=G,b=G.b,args=[b,2,G.level];
+  const done=c=>{
+    if(G!==game||G.b!==b)return;
+    if(G.paused)G.pending=c;else play(c,true);
+  };
+  setTimeout(()=>{
+    if(G!==game||G.b!==b)return;
+    if(worker){worker.onmessage=e=>done(e.data);worker.onerror=()=>{worker=null;done(E.choose(...args))};worker.postMessage(args)}
+    else done(E.choose(...args));
+  },300);
+}
+function finish(w){
+  G.over=true;
+  if(w)G.scores[w-1]++;
+  hist.unshift({mode:G.mode,level:G.level,names:G.names,w,sec:(Date.now()-G.t)/1000|0,at:Date.now()});
+  hist=hist.slice(0,500);save('fx-hist',hist);
+  draw();
+  const lost=G.mode==='ai'&&w===2;
+  beep(...(!w?[300,300]:lost?[392,294,196]:[523,659,784,1047]));
+  const game=G,b=G.b;
+  setTimeout(()=>{if(G===game&&G.b===b)overlay(`<h2 class="p${w}">${w?esc(G.names[w-1])+' wins 🏆':'It’s a draw'}</h2><p>Score ${G.scores[0]} : ${G.scores[1]}</p>`,btn('again','Play again')+btn('menu','Main menu'))},900);
+}
+function overlay(head,buttons){$('#ov').innerHTML=`<div class="ov"><div>${head}<div class="col">${buttons}</div></div></div>`;$('#ov button').focus()}
+function pause(){
+  if(!G||G.over)return;
+  G.paused=!G.paused;
+  if(G.paused)overlay('<h2>Paused</h2>',btn('pause','Resume')+btn('restart','Restart match')+btn('sound','Sound: '+(cfg.sound?'on':'off'))+btn('menu','Exit to main menu'));
+  else{$('#ov').innerHTML='';if(G.pending!==null){const c=G.pending;G.pending=null;play(c,true)}}
+}
+function stats(){
+  const ai=hist.filter(h=>h.mode==='ai'),count=(a,w)=>a.filter(h=>h.w===w).length;
+  const line=a=>`${a.length} played, ${count(a,1)} wins, ${count(a,2)} losses, ${count(a,0)} draws, ${a.length?Math.round(count(a,1)/a.length*100):0}% win rate`;
+  show('stats',`<h2>Statistics</h2><p>Total games: ${hist.length} (local: ${hist.filter(h=>h.mode==='local').length}, online: ${hist.filter(h=>h.mode==='online').length})</p><p>Against AI: ${line(ai)}</p>
+  ${['easy','medium','hard','impossible'].map(l=>`<p><b>${l}</b>: ${line(ai.filter(h=>h.level===l))}</p>`).join('')}
+  <h2>Recent matches</h2>${hist.slice(0,8).map(h=>`<p>${esc(h.names[0])} vs ${esc(h.names[1])}: ${h.w?esc(h.names[h.w-1])+' won':'draw'} (${h.sec}s, ${new Date(h.at).toLocaleDateString()})</p>`).join('')||'<p>No matches yet. Play one to see it here.</p>'}
+  <div class="row">${btn('clear','Clear history')}${btn('menu','Back')}</div>`);
+}
+function settings(){
+  const names=['left','right','drop'];
+  show('settings',`<h2>Settings</h2><div class="col">
+  ${btn('sound','Sound: '+(cfg.sound?'on':'off'))}${btn('anim','Animations: '+(cfg.anim?'on':'off'))}
+  ${cfg.keys.map((k,p)=>k.map((v,j)=>btn(`bind:${p}:${j}`,`P${p+1} ${names[j]}: ${v===' '?'Space':esc(v)}`)).join('')).join('')}
+  <label>Volume <input type="range" min="0" max="100" value="${cfg.volume}" oninput="cfg.volume=+this.value;apply()"></label>
+  <p>Controllers connected: ${[...(navigator.getGamepads?.()||[])].filter(Boolean).length}</p>
+  ${btn('pad','Controller drop button: '+(cfg.drop===0?'✕ Cross':cfg.drop===2?'□ Square':'R1'))}
+  ${btn('swap','Controllers: '+(cfg.swap?'swapped':'first is player 1'))}${btn('menu','Back')}</div>`);
+}
+document.addEventListener('click',e=>{
+  const cell=e.target.closest('.cell');
+  if(cell)return play(+cell.dataset.c);
+  const el=e.target.closest('[data-a]');
+  if(!el)return;
+  const[a,x,y]=el.dataset.a.split(':');beep(600);
+  if(a==='menu')menu();
+  if(a==='ai'||a==='local')setup(a);
+  if(a==='start')start(x);
+  if(a==='pause')pause();
+  if(a==='restart'){round()}
+  if(a==='again'){G.starter=3-G.starter;round()}
+  if(a==='stats')stats();
+  if(a==='settings')settings();
+  if(a==='clear'){hist=[];save('fx-hist',hist);stats()}
+  if(a==='sound'){cfg.sound=!cfg.sound;apply();el.textContent='Sound: '+(cfg.sound?'on':'off')}
+  if(a==='anim'){cfg.anim=!cfg.anim;apply();settings()}
+  if(a==='pad'){cfg.drop={0:2,2:5,5:0}[cfg.drop];apply();settings()}
+  if(a==='swap'){cfg.swap=!cfg.swap;apply();settings()}
+  if(a==='bind'){binding=[+x,+y];el.textContent='Press a key…'}
+});
+app.addEventListener('mouseover',e=>{const c=e.target.closest('.cell');if(c&&+c.dataset.c!==G?.sel)select(+c.dataset.c)});
+document.addEventListener('keydown',e=>{
+  const k=e.key.length===1?e.key.toLowerCase():e.key;
+  if(binding){e.preventDefault();if(k!=='Escape')cfg.keys[binding[0]][binding[1]]=k;binding=null;apply();return settings()}
+  if(screen!=='game')return;
+  if(k==='Escape')return pause();
+  if(G.over||G.paused)return;
+  if(/^[1-7]$/.test(k))return play(k-1);
+  const own=cfg.keys[G.mode!=='local'?0:G.turn-1];
+  let j=own.indexOf(k);
+  if(G.mode!=='local'&&j<0)j=cfg.keys[1].indexOf(k);
+  if(k==='Enter'||k===' ')j=j<0?2:j;
+  if(j<0)return;
+  e.preventDefault();
+  if(j===2){if(!e.repeat)play(G.sel)}else select(G.sel+(j?1:-1));
+});
+const prev={};let owner={},mapping=null;cfg.pad??={left:14,right:15,back:1,pause:9};
+function padPress(a){
+  if(a==='pause')return screen==='game'&&pause();
+  if(screen==='game'&&!G.over&&!G.paused){
+    if(a==='left')select(G.sel-1);
+    if(a==='right')select(G.sel+1);
+    if(a==='drop')play(G.sel);
+    return;
+  }
+  const list=[...(($('.ov'))||app).querySelectorAll('button:enabled,select')];
+  let i=list.indexOf(document.activeElement);
+  if(a==='up'||a==='down'){i=i<0?0:(i+(a==='up'?-1:1)+list.length)%list.length;list[i]?.focus()}
+  const f=document.activeElement;
+  if(f?.tagName==='SELECT'&&(a==='left'||a==='right'))f.selectedIndex=(f.selectedIndex+(a==='left'?-1:1)+f.length)%f.length;
+  if(a==='drop')(list[i]||list[0])?.click();
+  if(a==='back'){if(G?.paused)pause();else if(screen!=='menu')menu()}
+}
+function poll(){
+  const pads=[...(navigator.getGamepads?.()||[])].filter(Boolean);
+  pads.forEach((g,n)=>{
+    const press=i=>g.buttons[i]?.pressed,x=g.axes[0],y=g.axes[1];
+    const now={left:press(cfg.pad.left)||x<-.6,right:press(cfg.pad.right)||x>.6,up:press(12)||y<-.6,down:press(13)||y>.6,drop:press(screen==='game'&&G&&!G.over&&!G.paused?cfg.drop:0),back:press(cfg.pad.back),pause:press(cfg.pad.pause)};
+    const old=prev[g.index]||now;
+    prev[g.index]=now;
+    const own=owner[g.index],player=own||(cfg.swap?1-n:n)+1;
+    if(now.drop&&!old.drop&&!own&&$('#pads'))return joinPad(g.index);
+    const mine=screen!=='game'||G.mode!=='local'||(!own&&pads.length<2)||G.over||G.paused||G.turn===player;
+    for(const a in now)if(!mapping&&now[a]&&!old[a]&&(mine||a==='pause'))padPress(a);
+  });
+  requestAnimationFrame(poll);
+}
+addEventListener('gamepadconnected',e=>toast('Controller connected: player '+(e.gamepad.index+1)));
+addEventListener('gamepaddisconnected',e=>{delete prev[e.gamepad.index];toast('Controller disconnected');if(G&&!G.paused)pause()});
+apply();
+show('splash','<h1 style="margin-top:30vh">FOURIX</h1><p class="tag">CONNECT. THINK. WIN.</p>');
+setTimeout(()=>menu(),1600);
+try{poll()}catch{}
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="online.js"></script>
+<script src="extras.js"></script>
+<script src="premium.js"></script>
+</body>
+</html>
