@@ -8,7 +8,13 @@
   <img src="https://img.shields.io/badge/Supabase-Postgres-3FCF8E?logo=supabase&logoColor=white" alt="Supabase">
   <img src="https://img.shields.io/badge/deploy-Vercel-000?logo=vercel" alt="Vercel">
 </p>
-
+<p align="center">
+  <a href="https://fourix.vercel.app/">
+    <img src="https://img.shields.io/badge/▶_Play_FOURIX-Live_Demo-FF3D81?style=for-the-badge" alt="Play FOURIX">
+  </a>
+  <br>
+  <a href="https://fourix.vercel.app/">fourix.vercel.app</a>
+</p>
 **FOURIX** is a web-based Connect Four game with a neon arcade look: play the AI, a friend on the same device, or someone online.
 
 ## Screenshots
